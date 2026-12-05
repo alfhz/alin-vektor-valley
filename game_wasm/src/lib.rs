@@ -3,6 +3,9 @@ mod patrol;
 mod wind;
 mod world;
 
+#[cfg(test)]
+mod regression_tests;
+
 use crate::patrol::{patrol_step, PATROL_SPEED};
 use crate::world::{Level, COLS, ICE, ROWS, TILE_SIZE, WALL, WIND_ZONE};
 use linalg::{trainer_can_see, Vec2};
@@ -19,12 +22,16 @@ const CENTER: Vec2 = Vec2 { x: 8.0, y: 8.0 };
 const CAPSULE_RANGE: f32 = 52.0;
 const CAPSULE_SPEED: f32 = 4.0;
 const FINAL_STAGE: u8 = 3;
+const WIND_ZONE: u8 = 3;
+const TRAINER_RANGE: f32 = 72.0;
+const TRAINER_FOV: [f32; 2] = [60.0, 90.0];
 
 struct Capsule {
     position: Vec2,
     direction: Vec2,
     remaining: f32,
 }
+
 
 #[allow(dead_code)]
 #[derive(Serialize, Deserialize)]
@@ -50,6 +57,7 @@ pub struct GameEngine {
     capsule: Option<Capsule>,
     spotted: bool,
     spotted_count: u32,
+    show_vectors: bool,
     input_mask: u8,
 }
 
@@ -67,6 +75,8 @@ impl GameEngine {
             trainer_seen: [false, false],
             spotted: false,
             spotted_count: 0,
+            show_vectors: true,
+            goal_reached: false,
             stage: 1,
             level: world::level(1),
             facing: Vec2::new(1.0, 0.0),
@@ -125,6 +135,12 @@ impl GameEngine {
         self.spotted_count
     }
 
+    /// Menyimpan pilihan frontend; renderer vektor anggota 3 membaca flag ini.
+    pub fn set_show_vectors(&mut self, show: bool) {
+        self.show_vectors = show;
+        self.render();
+    }
+
     pub fn get_stage(&self) -> u8 {
         self.stage
     }
@@ -159,6 +175,19 @@ impl GameEngine {
             input.x += 1.0;
         }
 
+        let tile = world::tile_at(self.player_pos.x + 8.0, self.player_pos.y + 8.0);
+        self.update_player_velocity(input, tile);
+        self.move_player();
+        self.update_trainers();
+        self.goal_reached |= world::is_goal(self.player_pos.x + 8.0, self.player_pos.y + 8.0);
+        self.render();
+    }
+
+    fn update_player_velocity(&mut self, input: Vec2, tile: u8) {
+        if tile == WIND_ZONE {
+            // Anggota 2 menangani input, gaya, dan batas laju di fungsi ini.
+            self.player_vel = wind::update_wind_velocity(self.player_vel, input);
+        } else if tile == ICE {
         if input.x != 0.0 || input.y != 0.0 {
             self.facing = input.normalize();
         }
@@ -175,7 +204,9 @@ impl GameEngine {
         } else {
             self.player_vel = input.normalize().scale(1.5);
         }
+    }
 
+    fn move_player(&mut self) {
         let mut next = self.player_pos.add(self.player_vel);
         if self.hits_wall(next.x, self.player_pos.y) {
             self.player_vel = self.player_vel.slide_along_wall(Vec2::new(1.0, 0.0));
@@ -186,7 +217,10 @@ impl GameEngine {
             next.y = self.player_pos.y;
         }
         self.player_pos = next;
+    }
 
+    fn update_trainers(&mut self) {
+        for (index, (start, end)) in [PATROL_A, PATROL_B].into_iter().enumerate() {
         for (index, (start, end)) in self.level.patrols.into_iter().enumerate() {
             let (pos, dir, toward_end) = patrol_step(
                 self.trainer_pos[index],
@@ -198,6 +232,19 @@ impl GameEngine {
             self.trainer_pos[index] = pos;
             self.trainer_dir[index] = dir;
             self.trainer_to_p2[index] = toward_end;
+        }
+        self.update_detection();
+    }
+
+    fn update_detection(&mut self) {
+        for (index, fov) in TRAINER_FOV.into_iter().enumerate() {
+            self.trainer_seen[index] = trainer_can_see(
+                self.trainer_pos[index],
+                self.trainer_dir[index],
+                self.player_pos,
+                TRAINER_RANGE,
+                fov,
+            );
             let trainer = pos.add(CENTER);
             let player = self.player_pos.add(CENTER);
             self.trainer_seen[index] = trainer_can_see(trainer, dir, player, 72.0, 60.0)
@@ -291,6 +338,8 @@ impl GameEngine {
                 let color = match tile {
                     WALL => [45, 90, 55, 255],
                     ICE => [165, 225, 250, 255],
+                    _ if (tx, ty) == GOAL => [255, 209, 86, 255],
+                    WIND_ZONE => [225, 205, 125, 255],
                     WIND_ZONE => [108, 168, 240, 255],
                     _ => [130, 200, 100, 255],
                 };
@@ -331,6 +380,8 @@ impl GameEngine {
             12,
             [225, 55, 55, 255],
         );
+        // Sambungkan vector_render milik anggota 3 di sini ketika tersedia:
+        // baca show_vectors, player_vel, trainer_pos/dir, dan wind::WIND.
         let marker = self.player_pos.add(CENTER).add(self.facing.scale(4.0));
         self.draw_rect(
             marker.x as i32 - 1,
