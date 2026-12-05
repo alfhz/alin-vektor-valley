@@ -25,12 +25,21 @@ const FINAL_STAGE: u8 = 3;
 const TRAINER_RANGE: f32 = 72.0;
 const TRAINER_FOV: [f32; 2] = [60.0, 90.0];
 
+// Kenney Tiny Dungeon (CC0), 16 x 16 RGBA pixels in row-major order.
+const SPRITE_BYTES: usize = TILE_SIZE * TILE_SIZE * 4;
+const PLAYER_SPRITE: &[u8; SPRITE_BYTES] =
+    include_bytes!("../assets/kenney-tiny-dungeon/player.rgba");
+const TRAINER_SPRITES: [&[u8; SPRITE_BYTES]; 2] = [
+    include_bytes!("../assets/kenney-tiny-dungeon/trainer-a.rgba"),
+    include_bytes!("../assets/kenney-tiny-dungeon/trainer-b.rgba"),
+];
+const SIGHT_COLORS: [[u8; 3]; 2] = [[255, 198, 62], [221, 111, 247]];
+
 struct Capsule {
     position: Vec2,
     direction: Vec2,
     remaining: f32,
 }
-
 
 #[allow(dead_code)]
 #[derive(Serialize, Deserialize)]
@@ -137,7 +146,7 @@ impl GameEngine {
         self.spotted_count
     }
 
-    /// Menyimpan pilihan frontend; renderer vektor anggota 3 membaca flag ini.
+    /// Menampilkan atau menyembunyikan area pandang Trainer.
     pub fn set_show_vectors(&mut self, show: bool) {
         self.show_vectors = show;
         self.render();
@@ -247,13 +256,21 @@ impl GameEngine {
         self.update_detection();
     }
 
+    fn trainer_sees_point(&self, index: usize, point: Vec2) -> bool {
+        let origin = self.trainer_pos[index].add(CENTER);
+        trainer_can_see(
+            origin,
+            self.trainer_dir[index],
+            point,
+            TRAINER_RANGE,
+            TRAINER_FOV[index],
+        ) && world::clear_path(self.level.map, origin, point)
+    }
+
     fn update_detection(&mut self) {
-        for (index, fov) in TRAINER_FOV.into_iter().enumerate() {
-            let trainer = self.trainer_pos[index].add(CENTER);
-            let player = self.player_pos.add(CENTER);
-            self.trainer_seen[index] =
-                trainer_can_see(trainer, self.trainer_dir[index], player, TRAINER_RANGE, fov)
-                && world::clear_path(self.level.map, trainer, player);
+        let player = self.player_pos.add(CENTER);
+        for index in 0..self.trainer_seen.len() {
+            self.trainer_seen[index] = self.trainer_sees_point(index, player);
         }
         let spotted = self.trainer_seen.iter().any(|&seen| seen);
         if spotted && !self.spotted {
@@ -326,6 +343,35 @@ impl GameEngine {
         }
     }
 
+    fn draw_sprite(&mut self, pos: Vec2, sprite: &[u8; SPRITE_BYTES]) {
+        for (index, pixel) in sprite.chunks_exact(4).enumerate() {
+            if pixel[3] != 0 {
+                let x = pos.x as i32 + (index % TILE_SIZE) as i32;
+                let y = pos.y as i32 + (index / TILE_SIZE) as i32;
+                self.draw_rect(x, y, 1, 1, [pixel[0], pixel[1], pixel[2], pixel[3]]);
+            }
+        }
+    }
+
+    fn draw_trainer_sight(&mut self, index: usize, color: [u8; 3]) {
+        let origin = self.trainer_pos[index].add(CENTER);
+        let min_x = ((origin.x - TRAINER_RANGE).floor() as usize).min(WIDTH);
+        let max_x = ((origin.x + TRAINER_RANGE).ceil() as usize).min(WIDTH);
+        let min_y = ((origin.y - TRAINER_RANGE).floor() as usize).min(HEIGHT);
+        let max_y = ((origin.y + TRAINER_RANGE).ceil() as usize).min(HEIGHT);
+        for y in min_y..max_y {
+            for x in min_x..max_x {
+                let point = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                if self.trainer_sees_point(index, point) {
+                    let offset = (y * WIDTH + x) * 4;
+                    for (channel, tint) in self.buffer[offset..offset + 3].iter_mut().zip(color) {
+                        *channel = ((u16::from(*channel) * 2 + u16::from(tint)) / 3) as u8;
+                    }
+                }
+            }
+        }
+    }
+
     fn render(&mut self) {
         for (ty, row) in self.level.map.iter().enumerate() {
             for (tx, &tile) in row.iter().enumerate() {
@@ -346,17 +392,19 @@ impl GameEngine {
                 }
             }
         }
-        for (index, color) in [[40, 80, 220, 255], [125, 52, 171, 255]]
-            .into_iter()
-            .enumerate()
-        {
+        if self.show_vectors && self.stage != FINAL_STAGE {
+            for (index, color) in SIGHT_COLORS.into_iter().enumerate() {
+                self.draw_trainer_sight(index, color);
+            }
+        }
+        for (index, sprite) in TRAINER_SPRITES.into_iter().enumerate() {
             if self.stage == FINAL_STAGE {
                 break;
             }
             let pos = self.trainer_pos[index];
             let dir = self.trainer_dir[index];
             let (tx, ty) = (pos.x as i32, pos.y as i32);
-            self.draw_rect(tx + 2, ty + 2, 12, 12, color);
+            self.draw_sprite(pos, sprite);
             let face_x = tx + 7 + (dir.x * 4.0) as i32;
             let face_y = ty + 7 + (dir.y * 4.0) as i32;
             self.draw_rect(face_x, face_y, 2, 2, [255, 235, 120, 255]);
@@ -366,15 +414,7 @@ impl GameEngine {
                 self.draw_rect(tx + 6, ty - 2, 4, 2, [255, 50, 50, 255]);
             }
         }
-        self.draw_rect(
-            self.player_pos.x as i32 + 2,
-            self.player_pos.y as i32 + 2,
-            12,
-            12,
-            [225, 55, 55, 255],
-        );
-        // Sambungkan vector_render milik anggota 3 di sini ketika tersedia:
-        // baca show_vectors, player_vel, trainer_pos/dir, dan wind::WIND.
+        self.draw_sprite(self.player_pos, PLAYER_SPRITE);
         let marker = self.player_pos.add(CENTER).add(self.facing.scale(4.0));
         self.draw_rect(
             marker.x as i32 - 1,
@@ -403,6 +443,31 @@ mod tests {
             for pos in engine.trainer_pos {
                 assert!(!engine.hits_wall(pos.x, pos.y));
             }
+        }
+    }
+
+    #[test]
+    fn trainer_sight_overlay_respects_walls_and_range() {
+        let mut engine = GameEngine::new(world::SPAWN.x, world::SPAWN.y);
+        engine.trainer_pos[0] = Vec2::new(128.0, 64.0);
+        engine.trainer_dir = [Vec2::new(-1.0, 0.0), Vec2::new(0.0, 0.0)];
+
+        engine.set_show_vectors(false);
+        let terrain = engine.buffer.clone();
+        engine.set_show_vectors(true);
+
+        let pixel = |x: usize, y: usize| (y * WIDTH + x) * 4;
+        let visible = pixel(120, 72);
+        assert_ne!(
+            engine.buffer[visible..visible + 4],
+            terrain[visible..visible + 4]
+        );
+        for (x, y) in [(100, 72), (88, 72), (56, 72), (120, 50), (153, 72)] {
+            let offset = pixel(x, y);
+            assert_eq!(
+                engine.buffer[offset..offset + 4],
+                terrain[offset..offset + 4]
+            );
         }
     }
 

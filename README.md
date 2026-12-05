@@ -181,6 +181,19 @@ Setiap level memiliki dua Trainer yang berpatroli pada lintasan horizontal dan v
 
 Tile bernilai 3 menjadi zona angin yang memberi dorongan konstan ke kanan sebesar 0,12 piksel per update. Saat pemain bergerak, kecepatannya diarahkan bertahap menuju kecepatan target 1,6 piksel per update, lalu pengaruh angin ditambahkan; dorongan tetap bekerja saat tidak ada input. Besar kecepatan dibatasi maksimum 2,4 piksel per update agar tidak bertambah tanpa batas. Zona angin ditampilkan dengan warna biru dan muncul di peta Labirin Es serta Koridor Angin.
 
-Gerakkan dan arahkan pemain merah dengan **WASD**, tombol panah, atau kontrol sentuh. Tanda putih pada pemain menunjukkan arah lempar. Tekan **Spasi** atau **Lempar kapsul** saat Trainer berada dalam jangkauan. Satu tangkapan di Labirin Es membuka Koridor Angin, dan tangkapan berikutnya menamatkan permainan. Gunakan **Simpan ke SQLite** untuk menyimpan posisi, jumlah deteksi, dan level atau status tamat.
+## Modifikasi yang dikerjakan: Opsi 4 - Sprite dan Visualisasi Arah Pandang
 
+Opsi 4 mengganti kotak pemain dan Trainer dengan sprite pixel art 16 × 16 piksel berformat RGBA dari Kenney Tiny Dungeon (CC0). Sprite disimpan sebagai berkas `.rgba` di `game_wasm/assets/kenney-tiny-dungeon/` dan disertakan ke dalam WASM menggunakan `include_bytes!`, sehingga browser tidak memerlukan pemuatan gambar terpisah. Fungsi `draw_sprite` menyalin piksel yang alpha-nya tidak nol ke framebuffer; penanda kecil pada pemain menunjukkan arah hadap, sedangkan area berwarna menunjukkan bidang pandang Trainer yang tidak terhalang dinding. Jarak, sudut pandang, dan pewarnaan area dihitung dengan rumus berikut.
 
+Untuk offset posisi pemain dari Trainer r = p - t dan arah hadap Trainer d, pemain terlihat jika:
+ 
+
+||r|| <= 72 dan d_hat . r_hat >= cos(FOV / 2)
+
+FOV adalah sudut pandang penuh (60 derajat untuk Trainer A dan 90 derajat untuk Trainer B), sedangkan tanda topi (hat) menunjukkan vektor satuan. Area pandang kemudian dicampur dengan warna transparan menggunakan C_hasil = (2 * C_latar + C_tint) / 3; garis pandang yang berpotongan dengan dinding tidak diwarnai.
+
+Kode utama yang diubah berada di `game_wasm/src/lib.rs`: deklarasi `PLAYER_SPRITE`/`TRAINER_SPRITES` dengan `include_bytes!`, fungsi `draw_sprite` untuk menaruh piksel sprite ke framebuffer, serta pemanggilan fungsi tersebut dari `render` menggantikan gambar kotak. Fungsi `draw_trainer_sight` dan `trainer_sees_point` menggambar visualisasi bidang pandang, sementara `set_show_vectors` mengatur apakah overlay tersebut ditampilkan. Aset yang dipakai adalah `player.rgba`, `trainer-a.rgba`, dan `trainer-b.rgba` dalam folder `game_wasm/assets/kenney-tiny-dungeon/`.
+
+Gerakkan dan arahkan karakter pemain dengan **WASD**, tombol panah, atau kontrol sentuh. Tanda putih pada pemain menunjukkan arah lempar. Tekan **Spasi** atau **Lempar kapsul** saat Trainer berada dalam jangkauan. Satu tangkapan di Labirin Es membuka Koridor Angin, dan tangkapan berikutnya menamatkan permainan. Gunakan **Simpan ke SQLite** untuk menyimpan posisi, jumlah deteksi, dan level atau status tamat.
+
+Sprite pixel art pemain dan Trainer berasal dari [Kenney Tiny Dungeon](https://kenney.nl/assets/tiny-dungeon) (CC0). Area berwarna menunjukkan jarak pandang Trainer hingga 72 piksel. Trainer A memakai sudut 60 derajat (kuning) dan Trainer B memakai sudut 90 derajat (ungu). Dinding memotong area pandang.
