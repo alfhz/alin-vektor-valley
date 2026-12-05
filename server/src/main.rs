@@ -119,12 +119,36 @@ fn migrate_passwords(conn: &mut Connection) -> Result<(), Box<dyn std::error::Er
     Ok(())
 }
 
+fn migrate_stats(conn: &mut Connection) -> Result<(), Box<dyn std::error::Error>> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let has_spotted_count = {
+        let mut stmt = tx.prepare("PRAGMA table_info(player_saves)")?;
+        let cols = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?;
+        cols.iter().any(|name| name == "spotted_count")
+    };
+    if !has_spotted_count {
+        let stats_sql = include_str!("../../migrations/02_add_stats.sql");
+        tx.execute_batch(stats_sql)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 fn resolve_paths() -> (PathBuf, PathBuf) {
+    let custom_db = std::env::var_os("VECTOR_VALLEY_DB").map(PathBuf::from);
     if Path::new("../public").is_dir() {
-        (PathBuf::from("game.db"), PathBuf::from("../public"))
+        (
+            custom_db.unwrap_or_else(|| PathBuf::from("game.db")),
+            PathBuf::from("../public"),
+        )
     } else {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        (manifest_dir.join("game.db"), manifest_dir.join("../public"))
+        (
+            custom_db.unwrap_or_else(|| manifest_dir.join("game.db")),
+            manifest_dir.join("../public"),
+        )
     }
 }
 
@@ -134,6 +158,7 @@ async fn main() {
     let mut conn = Connection::open(&db_path).expect("Gagal membuka game.db");
     let init_sql = include_str!("../../migrations/01_init.sql");
     conn.execute_batch(init_sql).expect("Gagal menjalankan migrasi SQLite");
+    migrate_stats(&mut conn).expect("Gagal menjalankan migrasi statistik");
     migrate_passwords(&mut conn).expect("Gagal menjalankan migrasi kata sandi");
 
     let state = Arc::new(AppState {
