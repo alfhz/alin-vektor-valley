@@ -3,6 +3,9 @@ mod patrol;
 mod wind;
 mod world;
 
+#[cfg(test)]
+mod regression_tests;
+
 use crate::patrol::{patrol_step, PATROL_SPEED};
 use crate::world::{COLS, GOAL, ICE, MAP, PATROL_A, PATROL_B, ROWS, SPAWN, TILE_SIZE, WALL};
 use linalg::{trainer_can_see, Vec2};
@@ -15,6 +18,9 @@ const BTN_UP: u8 = 1 << 0;
 const BTN_DOWN: u8 = 1 << 1;
 const BTN_LEFT: u8 = 1 << 2;
 const BTN_RIGHT: u8 = 1 << 3;
+const WIND_ZONE: u8 = 3;
+const TRAINER_RANGE: f32 = 72.0;
+const TRAINER_FOV: [f32; 2] = [60.0, 90.0];
 
 #[allow(dead_code)]
 #[derive(Serialize, Deserialize)]
@@ -36,6 +42,7 @@ pub struct GameEngine {
     goal_reached: bool,
     spotted: bool,
     spotted_count: u32,
+    show_vectors: bool,
     input_mask: u8,
 }
 
@@ -56,6 +63,7 @@ impl GameEngine {
             trainer_seen: [false, false],
             spotted: false,
             spotted_count: 0,
+            show_vectors: true,
             goal_reached: false,
             input_mask: 0,
         };
@@ -88,6 +96,12 @@ impl GameEngine {
         self.spotted_count
     }
 
+    /// Menyimpan pilihan frontend; renderer vektor anggota 3 membaca flag ini.
+    pub fn set_show_vectors(&mut self, show: bool) {
+        self.show_vectors = show;
+        self.render();
+    }
+
     pub fn has_reached_goal(&self) -> bool {
         self.goal_reached
     }
@@ -116,7 +130,18 @@ impl GameEngine {
         }
 
         let tile = world::tile_at(self.player_pos.x + 8.0, self.player_pos.y + 8.0);
-        if tile == ICE {
+        self.update_player_velocity(input, tile);
+        self.move_player();
+        self.update_trainers();
+        self.goal_reached |= world::is_goal(self.player_pos.x + 8.0, self.player_pos.y + 8.0);
+        self.render();
+    }
+
+    fn update_player_velocity(&mut self, input: Vec2, tile: u8) {
+        if tile == WIND_ZONE {
+            // Anggota 2 menangani input, gaya, dan batas laju di fungsi ini.
+            self.player_vel = wind::update_wind_velocity(self.player_vel, input);
+        } else if tile == ICE {
             if input.norm() > 0.0 {
                 let target = input.normalize().scale(1.6);
                 self.player_vel = self.player_vel.add(target.sub(self.player_vel).scale(0.1));
@@ -124,7 +149,9 @@ impl GameEngine {
         } else {
             self.player_vel = input.normalize().scale(1.5);
         }
+    }
 
+    fn move_player(&mut self) {
         let mut next = self.player_pos.add(self.player_vel);
         if self.hits_wall(next.x, self.player_pos.y) {
             self.player_vel = self.player_vel.slide_along_wall(Vec2::new(1.0, 0.0));
@@ -135,7 +162,9 @@ impl GameEngine {
             next.y = self.player_pos.y;
         }
         self.player_pos = next;
+    }
 
+    fn update_trainers(&mut self) {
         for (index, (start, end)) in [PATROL_A, PATROL_B].into_iter().enumerate() {
             let (pos, dir, toward_end) = patrol_step(
                 self.trainer_pos[index],
@@ -147,15 +176,25 @@ impl GameEngine {
             self.trainer_pos[index] = pos;
             self.trainer_dir[index] = dir;
             self.trainer_to_p2[index] = toward_end;
-            self.trainer_seen[index] = trainer_can_see(pos, dir, self.player_pos, 72.0, 60.0);
+        }
+        self.update_detection();
+    }
+
+    fn update_detection(&mut self) {
+        for (index, fov) in TRAINER_FOV.into_iter().enumerate() {
+            self.trainer_seen[index] = trainer_can_see(
+                self.trainer_pos[index],
+                self.trainer_dir[index],
+                self.player_pos,
+                TRAINER_RANGE,
+                fov,
+            );
         }
         let spotted = self.trainer_seen.iter().any(|&seen| seen);
         if spotted && !self.spotted {
             self.spotted_count = self.spotted_count.saturating_add(1);
         }
         self.spotted = spotted;
-        self.goal_reached |= world::is_goal(self.player_pos.x + 8.0, self.player_pos.y + 8.0);
-        self.render();
     }
 
     fn hits_wall(&self, x: f32, y: f32) -> bool {
@@ -195,6 +234,7 @@ impl GameEngine {
                     WALL => [45, 90, 55, 255],
                     ICE => [165, 225, 250, 255],
                     _ if (tx, ty) == GOAL => [255, 209, 86, 255],
+                    WIND_ZONE => [225, 205, 125, 255],
                     _ => [130, 200, 100, 255],
                 };
                 let size = TILE_SIZE as i32;
@@ -225,6 +265,8 @@ impl GameEngine {
             12,
             [225, 55, 55, 255],
         );
+        // Sambungkan vector_render milik anggota 3 di sini ketika tersedia:
+        // baca show_vectors, player_vel, trainer_pos/dir, dan wind::WIND.
     }
 }
 
