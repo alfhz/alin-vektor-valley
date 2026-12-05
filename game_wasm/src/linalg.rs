@@ -46,8 +46,11 @@ impl Vec2 {
     /// Rumus `proj_a(u) = ((u . a) / (a . a)) * a`
     /// Kembalikan `(0, 0)` jika `a . a` kurang dari `1e-12` untuk menghindari pembagian dengan nol.
     pub fn project_onto(self, axis: Vec2) -> Vec2 {
-        let unit = axis.normalize();
-        unit.scale(self.dot(unit))
+        let length_squared = axis.dot(axis);
+        if length_squared < 1e-12 {
+            return Self::new(0.0, 0.0);
+        }
+        axis.scale(self.dot(axis) / length_squared)
     }
 
     /// TUGAS 5 (Bab 3.3): Hitung kecepatan luncur dengan mengurangi komponen yang sejajar dengan vektor normal dinding.
@@ -72,8 +75,11 @@ pub fn trainer_can_see(
     if distance > range {
         return false;
     }
-    if distance <= f32::EPSILON {
+    if distance < 1e-6 {
         return true;
+    }
+    if trainer_dir.norm() < 1e-6 {
+        return false;
     }
     let facing = trainer_dir.normalize();
     let threshold = (fov_degrees.to_radians() / 2.0).cos();
