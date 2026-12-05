@@ -50,6 +50,7 @@ struct AuthRes {
     pos_x: f32,
     pos_y: f32,
     spotted_count: u32,
+    stage: u8,
 }
 
 #[derive(Serialize)]
@@ -62,6 +63,7 @@ struct SaveReq {
     pos_x: f32,
     pos_y: f32,
     spotted_count: u32,
+    stage: Option<u8>,
 }
 
 fn api_error(status: StatusCode, message: &str) -> ApiError {
@@ -174,10 +176,12 @@ async fn main() {
         .nest_service("/", ServeDir::new(&public_dir))
         .with_state(state);
 
-    let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await.unwrap();
+    let bind = std::env::var("VECTOR_VALLEY_BIND").unwrap_or_else(|_| "0.0.0.0:3000".into());
+    let listener = tokio::net::TcpListener::bind(&bind).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
     println!("Database SQLite: {}", db_path.display());
     println!("Folder statis: {}", public_dir.display());
-    println!("Server berjalan di http://localhost:3000");
+    println!("Server berjalan di http://localhost:{port}");
     axum::serve(listener, app).await.unwrap();
 }
 
@@ -238,11 +242,11 @@ fn authenticate(db: &Mutex<Connection>, req: AuthReq) -> Result<AuthRes, ApiErro
         [user_id],
     )
     .map_err(internal_error)?;
-    let (pos_x, pos_y, spotted_count) = conn
+    let (pos_x, pos_y, spotted_count, map_id): (f32, f32, u32, String) = conn
         .query_row(
-            "SELECT pos_x, pos_y, spotted_count FROM player_saves WHERE user_id = ?1",
+            "SELECT pos_x, pos_y, spotted_count, map_id FROM player_saves WHERE user_id = ?1",
             [user_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .map_err(internal_error)?;
     Ok(AuthRes {
@@ -250,6 +254,11 @@ fn authenticate(db: &Mutex<Connection>, req: AuthReq) -> Result<AuthRes, ApiErro
         pos_x,
         pos_y,
         spotted_count,
+        stage: match map_id.as_str() {
+            "vector_valley_level_2" => 2,
+            "vector_valley_complete" => 3,
+            _ => 1,
+        },
     })
 }
 
@@ -328,9 +337,16 @@ async fn save_progress(
             })?
     };
     let conn = lock(&state.db)?;
+    let map_id = match req.stage {
+        Some(1) => Some("vector_valley"),
+        Some(2) => Some("vector_valley_level_2"),
+        Some(3) => Some("vector_valley_complete"),
+        None => None,
+        _ => return Err(api_error(StatusCode::BAD_REQUEST, "Level tidak valid.")),
+    };
     let affected = conn.execute(
-        "UPDATE player_saves SET pos_x = ?1, pos_y = ?2, spotted_count = ?3, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?4",
-        params![req.pos_x, req.pos_y, req.spotted_count, user_id],
+        "UPDATE player_saves SET pos_x = ?1, pos_y = ?2, spotted_count = ?3, map_id = COALESCE(?4, map_id), updated_at = CURRENT_TIMESTAMP WHERE user_id = ?5",
+        params![req.pos_x, req.pos_y, req.spotted_count, map_id, user_id],
     ).map_err(internal_error)?;
     if affected == 0 {
         return Err(api_error(

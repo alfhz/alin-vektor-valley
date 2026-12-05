@@ -57,9 +57,7 @@ impl Vec2 {
     }
 }
 
-/// TUGAS 6 (Bab 3.2): Deteksi pemain dalam jangkauan dan sudut pandang Trainer.
-/// Kembalikan `true` jika jarak ke pemain tidak melebihi `range` dan sudut antara arah
-/// hadap Trainer dan arah ke pemain tidak melebihi `fov_degrees / 2`.
+
 pub fn trainer_can_see(
     trainer_pos: Vec2,
     trainer_dir: Vec2,

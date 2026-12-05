@@ -23,6 +23,10 @@
     #login-form { display: flex; flex-direction: column; gap: 10px; align-items: center; }
     #login-form input, #login-form button { width: 240px; padding: 9px; border-radius: 4px; border: none; font-family: monospace; }
     #login-error { color: #f7768e; font-size: 12px; max-width: 280px; text-align: center; min-height: 16px; }
+    #btn-throw { padding: 8px 14px; min-height: 42px; font-weight: bold; }
+    #btn-throw:disabled { opacity: .5; }
+    #level-status { color: #ffd96a; font-weight: bold; }
+    .game-status { text-align: center; padding: 4px; }
     #save-msg { color: #9ece6a; font-size: 12px; }
   </style>
 </head>
@@ -46,7 +50,11 @@
   </div>
   <div class="screen">
     <canvas id="gba" width="240" height="160"></canvas>
-    <p id="hud" style="font-size:12px;color:#a9b1d6;text-align:center;">Login untuk mulai bermain.</p>
+    <div class="game-status">
+      <div id="level-status" role="status">Login untuk mulai bermain.</div>
+      <p id="hud" style="font-size:12px;color:#a9b1d6;"></p>
+      <button id="btn-throw" class="btn" type="button" disabled>Lempar kapsul (Spasi)</button>
+    </div>
   </div>
   <div class="controls">
     <div class="dpad">
@@ -62,6 +70,9 @@
     const loginErr = document.getElementById('login-error');
     const statusEl = document.getElementById('status');
     const hudEl = document.getElementById('hud');
+    const levelEl = document.getElementById('level-status');
+    const throwBtn = document.getElementById('btn-throw');
+    throwBtn.addEventListener('click', () => engine?.throw_capsule());
     const saveMsgEl = document.getElementById('save-msg');
     const loginBtn = document.getElementById('btn-go');
     const saveBtn = document.getElementById('btn-save');
@@ -81,7 +92,11 @@
 
     window.addEventListener('keydown', (e) => {
       if (!engine) return;
-      if (keys[e.code]) {
+      if (e.code === 'Space') {
+        if (e.target === throwBtn) return;
+        e.preventDefault();
+        if (!e.repeat) engine.throw_capsule();
+      } else if (keys[e.code]) {
         e.preventDefault();
         mask |= keys[e.code];
       }
@@ -139,6 +154,8 @@
 
         const wasm = await wasmMod.default();
         engine = new wasmMod.GameEngine(data.pos_x, data.pos_y);
+        if (data.stage > 1) engine.load_stage(data.stage, data.pos_x, data.pos_y);
+        engine.set_spotted_count(data.spotted_count);
         const userId = data.user_id;
         upassInput.value = '';
         saveMsgEl.textContent = '';
@@ -155,16 +172,24 @@
             engine.update();
             const px = new Uint8ClampedArray(wasm.memory.buffer, engine.get_buffer_ptr(), 240 * 160 * 4);
             ctx.putImageData(new ImageData(px, 240, 160), 0, 0);
+            const stage = engine.get_stage();
+            const finished = stage === 3;
             const posText = `(${engine.get_pos_x().toFixed(1)}, ${engine.get_pos_y().toFixed(1)})`;
             statusEl.textContent = `ID pengguna: ${userId} | Posisi: ${posText}`;
-            hudEl.style.color = engine.is_spotted() ? '#f7768e' : '#a9b1d6';
-            hudEl.textContent = engine.is_spotted()
-              ? '⚠️ TERDETEKSI OLEH TRAINER! (Bab 3.2, hasil kali titik)'
-              : 'Gerak: WASD atau tombol panah | Lantai es: inersia | Dinding: proyeksi (Bab 3.3)';
+            const levelText = finished ? 'Permainan selesai! Dua tangkapan berhasil.'
+              : stage === 2 ? 'Level 2/2 - Koridor Angin | 1/2 tertangkap'
+              : 'Level 1/2 - Labirin Es | 0/2 tertangkap';
+            if (levelEl.textContent !== levelText) levelEl.textContent = levelText;
+            throwBtn.disabled = finished;
+            const spotted = engine.is_spotted();
+            hudEl.style.color = spotted ? '#f7768e' : '#a9b1d6';
+            const hint = finished ? 'Klik Simpan untuk menyimpan hasil akhir.'
+              : 'WASD/panah untuk bergerak dan membidik. Tangkap satu Trainer. Zona biru bergaris mendorong ke kanan.';
+            hudEl.textContent = `${spotted ? 'Terdeteksi Trainer! ' : ''}${hint} | Ketahuan: ${engine.get_spotted_count()}`;
             animId = requestAnimationFrame(loop);
           } catch (err) {
             hudEl.style.color = '#f7768e';
-            hudEl.textContent = 'Eksekusi WASM terhenti. Periksa konsol peramban dan jalankan cargo test untuk memeriksa fungsi todo!() di game_wasm/src/linalg.rs.';
+            hudEl.textContent = 'Eksekusi WASM terhenti. Periksa konsol peramban, lalu muat ulang setelah build WASM diperbarui.';
             console.error(err);
             if (animId) cancelAnimationFrame(animId);
           }
@@ -190,6 +215,8 @@
           body: JSON.stringify({
             pos_x: engine.get_pos_x(),
             pos_y: engine.get_pos_y(),
+            spotted_count: engine.get_spotted_count(),
+            stage: engine.get_stage(),
           }),
         });
         if (resp.status === 401) {
@@ -198,6 +225,9 @@
           mask = 0;
           loginBox.style.display = '';
           statusEl.textContent = 'Belum login';
+          levelEl.textContent = 'Login untuk mulai bermain.';
+          hudEl.textContent = '';
+          throwBtn.disabled = true;
           saveMsgEl.textContent = '';
           loginErr.textContent = 'Sesi berakhir. Silakan login kembali.';
           upassInput.focus();

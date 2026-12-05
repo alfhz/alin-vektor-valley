@@ -4,7 +4,7 @@ mod wind;
 mod world;
 
 use crate::patrol::{patrol_step, PATROL_SPEED};
-use crate::world::{COLS, GOAL, ICE, MAP, PATROL_A, PATROL_B, ROWS, SPAWN, TILE_SIZE, WALL};
+use crate::world::{Level, COLS, ICE, ROWS, TILE_SIZE, WALL, WIND_ZONE};
 use linalg::{trainer_can_see, Vec2};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
@@ -15,6 +15,16 @@ const BTN_UP: u8 = 1 << 0;
 const BTN_DOWN: u8 = 1 << 1;
 const BTN_LEFT: u8 = 1 << 2;
 const BTN_RIGHT: u8 = 1 << 3;
+const CENTER: Vec2 = Vec2 { x: 8.0, y: 8.0 };
+const CAPSULE_RANGE: f32 = 52.0;
+const CAPSULE_SPEED: f32 = 4.0;
+const FINAL_STAGE: u8 = 3;
+
+struct Capsule {
+    position: Vec2,
+    direction: Vec2,
+    remaining: f32,
+}
 
 #[allow(dead_code)]
 #[derive(Serialize, Deserialize)]
@@ -33,7 +43,11 @@ pub struct GameEngine {
     trainer_dir: [Vec2; 2],
     trainer_to_p2: [bool; 2],
     trainer_seen: [bool; 2],
-    goal_reached: bool,
+    stage: u8,
+    level: Level,
+    facing: Vec2,
+    throw_requested: bool,
+    capsule: Option<Capsule>,
     spotted: bool,
     spotted_count: u32,
     input_mask: u8,
@@ -47,25 +61,48 @@ impl GameEngine {
             buffer: vec![0; WIDTH * HEIGHT * 4],
             player_pos: Vec2::new(pos_x, pos_y),
             player_vel: Vec2::new(0.0, 0.0),
-            trainer_pos: [PATROL_A.0, PATROL_B.0],
-            trainer_dir: [
-                PATROL_A.1.sub(PATROL_A.0).normalize(),
-                PATROL_B.1.sub(PATROL_B.0).normalize(),
-            ],
+            trainer_pos: [Vec2::new(0.0, 0.0); 2],
+            trainer_dir: [Vec2::new(0.0, 0.0); 2],
             trainer_to_p2: [true, true],
             trainer_seen: [false, false],
             spotted: false,
             spotted_count: 0,
-            goal_reached: false,
+            stage: 1,
+            level: world::level(1),
+            facing: Vec2::new(1.0, 0.0),
+            throw_requested: false,
+            capsule: None,
             input_mask: 0,
         };
-        // Older saves can overlap walls after a map layout change.
-        if engine.hits_wall(pos_x, pos_y) {
-            engine.player_pos = SPAWN;
-        }
-        engine.goal_reached = world::is_goal(engine.player_pos.x + 8.0, engine.player_pos.y + 8.0);
-        engine.render();
+        engine.load_stage(1, pos_x, pos_y);
         engine
+    }
+
+    pub fn load_stage(&mut self, stage: u8, pos_x: f32, pos_y: f32) {
+        self.stage = stage.clamp(1, FINAL_STAGE);
+        self.level = world::level(self.stage);
+        self.player_pos = if self.hits_wall(pos_x, pos_y) {
+            self.level.spawn
+        } else {
+            Vec2::new(pos_x, pos_y)
+        };
+        self.player_vel = Vec2::new(0.0, 0.0);
+        self.facing = if self.stage == 1 {
+            Vec2::new(1.0, 0.0)
+        } else {
+            Vec2::new(-1.0, 0.0)
+        };
+        self.trainer_pos = self.level.patrols.map(|(start, _)| start);
+        self.trainer_dir = self
+            .level
+            .patrols
+            .map(|(start, end)| end.sub(start).normalize());
+        self.trainer_to_p2 = [true, true];
+        self.trainer_seen = [false, false];
+        self.spotted = false;
+        self.capsule = None;
+        self.throw_requested = false;
+        self.render();
     }
 
     pub fn set_input(&mut self, mask: u8) {
@@ -88,8 +125,12 @@ impl GameEngine {
         self.spotted_count
     }
 
-    pub fn has_reached_goal(&self) -> bool {
-        self.goal_reached
+    pub fn get_stage(&self) -> u8 {
+        self.stage
+    }
+
+    pub fn throw_capsule(&mut self) {
+        self.throw_requested = true;
     }
 
     pub fn get_pos_x(&self) -> f32 {
@@ -101,6 +142,9 @@ impl GameEngine {
     }
 
     pub fn update(&mut self) {
+        if self.stage == FINAL_STAGE {
+            return;
+        }
         let mut input = Vec2::new(0.0, 0.0);
         if self.input_mask & BTN_UP != 0 {
             input.y -= 1.0;
@@ -115,12 +159,19 @@ impl GameEngine {
             input.x += 1.0;
         }
 
-        let tile = world::tile_at(self.player_pos.x + 8.0, self.player_pos.y + 8.0);
+        if input.x != 0.0 || input.y != 0.0 {
+            self.facing = input.normalize();
+        }
+
+        let center = self.player_pos.add(CENTER);
+        let tile = world::tile_at(self.level.map, center.x, center.y);
         if tile == ICE {
             if input.norm() > 0.0 {
                 let target = input.normalize().scale(1.6);
                 self.player_vel = self.player_vel.add(target.sub(self.player_vel).scale(0.1));
             }
+        } else if tile == WIND_ZONE {
+            self.player_vel = wind::update_wind_velocity(self.player_vel, input);
         } else {
             self.player_vel = input.normalize().scale(1.5);
         }
@@ -136,7 +187,7 @@ impl GameEngine {
         }
         self.player_pos = next;
 
-        for (index, (start, end)) in [PATROL_A, PATROL_B].into_iter().enumerate() {
+        for (index, (start, end)) in self.level.patrols.into_iter().enumerate() {
             let (pos, dir, toward_end) = patrol_step(
                 self.trainer_pos[index],
                 start,
@@ -147,15 +198,61 @@ impl GameEngine {
             self.trainer_pos[index] = pos;
             self.trainer_dir[index] = dir;
             self.trainer_to_p2[index] = toward_end;
-            self.trainer_seen[index] = trainer_can_see(pos, dir, self.player_pos, 72.0, 60.0);
+            let trainer = pos.add(CENTER);
+            let player = self.player_pos.add(CENTER);
+            self.trainer_seen[index] = trainer_can_see(trainer, dir, player, 72.0, 60.0)
+                && world::clear_path(self.level.map, trainer, player);
         }
         let spotted = self.trainer_seen.iter().any(|&seen| seen);
         if spotted && !self.spotted {
             self.spotted_count = self.spotted_count.saturating_add(1);
         }
         self.spotted = spotted;
-        self.goal_reached |= world::is_goal(self.player_pos.x + 8.0, self.player_pos.y + 8.0);
+        if self.update_capsule() {
+            let stage = self.stage + 1;
+            let position = if stage == FINAL_STAGE {
+                self.player_pos
+            } else {
+                world::level(stage).spawn
+            };
+            self.load_stage(stage, position.x, position.y);
+            return;
+        }
         self.render();
+    }
+
+    fn update_capsule(&mut self) -> bool {
+        if std::mem::take(&mut self.throw_requested) && self.capsule.is_none() {
+            self.capsule = Some(Capsule {
+                position: self.player_pos.add(CENTER),
+                direction: self.facing,
+                remaining: CAPSULE_RANGE,
+            });
+        }
+        let Some(mut capsule) = self.capsule.take() else {
+            return false;
+        };
+        let distance = capsule.remaining.min(CAPSULE_SPEED);
+        let next = capsule.position.add(capsule.direction.scale(distance));
+        if !world::clear_path(self.level.map, capsule.position, next) {
+            return false;
+        }
+        if self.trainer_pos.iter().any(|&pos| {
+            world::segment_hits_box(
+                capsule.position,
+                next,
+                pos.add(Vec2::new(2.0, 2.0)),
+                pos.add(Vec2::new(14.0, 14.0)),
+            )
+        }) {
+            return true;
+        }
+        capsule.position = next;
+        capsule.remaining -= distance;
+        if capsule.remaining > 0.0 {
+            self.capsule = Some(capsule);
+        }
+        false
     }
 
     fn hits_wall(&self, x: f32, y: f32) -> bool {
@@ -173,7 +270,7 @@ impl GameEngine {
             (max_x, max_y),
         ]
         .into_iter()
-        .any(|(px, py)| world::tile_at(px, py) == WALL)
+        .any(|(px, py)| world::tile_at(self.level.map, px, py) == WALL)
     }
 
     fn draw_rect(&mut self, x: i32, y: i32, w: i32, h: i32, rgba: [u8; 4]) {
@@ -189,22 +286,31 @@ impl GameEngine {
     }
 
     fn render(&mut self) {
-        for (ty, row) in MAP.iter().enumerate() {
+        for (ty, row) in self.level.map.iter().enumerate() {
             for (tx, &tile) in row.iter().enumerate() {
                 let color = match tile {
                     WALL => [45, 90, 55, 255],
                     ICE => [165, 225, 250, 255],
-                    _ if (tx, ty) == GOAL => [255, 209, 86, 255],
+                    WIND_ZONE => [108, 168, 240, 255],
                     _ => [130, 200, 100, 255],
                 };
                 let size = TILE_SIZE as i32;
-                self.draw_rect(tx as i32 * size, ty as i32 * size, size, size, color);
+                let (x, y) = (tx as i32 * size, ty as i32 * size);
+                self.draw_rect(x, y, size, size, color);
+                if tile == WIND_ZONE {
+                    let streak = [225, 245, 255, 255];
+                    self.draw_rect(x + 3, y + 7, 9, 2, streak);
+                    self.draw_rect(x + 9, y + 5, 2, 6, streak);
+                }
             }
         }
         for (index, color) in [[40, 80, 220, 255], [125, 52, 171, 255]]
             .into_iter()
             .enumerate()
         {
+            if self.stage == FINAL_STAGE {
+                break;
+            }
             let pos = self.trainer_pos[index];
             let dir = self.trainer_dir[index];
             let (tx, ty) = (pos.x as i32, pos.y as i32);
@@ -225,11 +331,24 @@ impl GameEngine {
             12,
             [225, 55, 55, 255],
         );
+        let marker = self.player_pos.add(CENTER).add(self.facing.scale(4.0));
+        self.draw_rect(
+            marker.x as i32 - 1,
+            marker.y as i32 - 1,
+            2,
+            2,
+            [255, 255, 255, 255],
+        );
+        if let Some(capsule) = &self.capsule {
+            let (x, y) = (capsule.position.x as i32, capsule.position.y as i32);
+            self.draw_rect(x - 2, y - 2, 5, 5, [45, 44, 83, 255]);
+            self.draw_rect(x - 1, y - 1, 3, 3, [255, 221, 100, 255]);
+        }
     }
 }
 
 #[cfg(test)]
-mod map_tests {
+mod tests {
     use super::*;
 
     fn move_with(engine: &mut GameEngine, input: u8, frames: usize) {
@@ -244,29 +363,63 @@ mod map_tests {
     }
 
     #[test]
-    fn spawn_to_goal_through_ice_and_around_obstacle() {
-        let mut engine = GameEngine::new(SPAWN.x, SPAWN.y);
-        move_with(&mut engine, 0, 1);
+    fn wall_blocks_sight_and_capsules() {
+        let mut engine = GameEngine::new(64.0, 64.0);
+        engine.trainer_pos[0] = world::PATROL_A.1;
+        engine.trainer_to_p2[0] = false;
+        move_with(&mut engine, 0, 27);
+        assert!(trainer_can_see(
+            engine.trainer_pos[0],
+            engine.trainer_dir[0],
+            engine.player_pos,
+            72.0,
+            60.0
+        ));
         assert!(!engine.is_spotted());
-        move_with(&mut engine, BTN_UP, 43);
-        move_with(&mut engine, BTN_RIGHT, 58);
-        assert!(engine.player_pos.x < 132.0);
-        assert_eq!(
-            world::tile_at(engine.player_pos.x + 8.0, engine.player_pos.y + 8.0),
-            ICE
-        );
-        move_with(&mut engine, BTN_DOWN, 14);
-        move_with(&mut engine, BTN_RIGHT, 65);
-        assert!(
-            engine.has_reached_goal(),
-            "{:?}",
-            (engine.player_pos.x, engine.player_pos.y)
-        );
+        engine.throw_capsule();
+        move_with(&mut engine, 0, 14);
+        assert!(engine.capsule.is_none());
+        assert_eq!(engine.get_stage(), 1);
     }
 
     #[test]
-    fn old_save_inside_wall_returns_to_spawn() {
-        let engine = GameEngine::new(96.0, 112.0);
-        assert_eq!((engine.get_pos_x(), engine.get_pos_y()), (SPAWN.x, SPAWN.y));
+    fn cross_ice_and_headwind_then_capture_in_both_levels() {
+        let mut engine = GameEngine::new(world::SPAWN.x, world::SPAWN.y);
+        move_with(&mut engine, BTN_UP, 43);
+        move_with(&mut engine, BTN_RIGHT, 58);
+        move_with(&mut engine, BTN_DOWN, 14);
+        assert_eq!(engine.get_stage(), 1);
+        engine.throw_capsule();
+        move_with(&mut engine, BTN_LEFT, 8);
+        assert_eq!(engine.get_stage(), 2);
+        assert!((engine.get_pos_x() - 192.0).abs() <= 12.0);
+
+        let mut frames = 0;
+        while engine.get_pos_x() >= 53.0 && frames < 250 {
+            move_with(&mut engine, BTN_LEFT, 1);
+            frames += 1;
+        }
+        assert!(engine.get_pos_x() < 53.0);
+        for _ in 0..192 {
+            if engine.trainer_pos[1].y <= 84.0 {
+                break;
+            }
+            move_with(&mut engine, 0, 1);
+        }
+        assert_eq!(engine.get_stage(), 2);
+        engine.throw_capsule();
+        move_with(&mut engine, 0, 13);
+        assert_eq!(engine.get_stage(), FINAL_STAGE);
+    }
+
+    #[test]
+    fn saved_position_is_checked_against_active_level() {
+        let mut engine = GameEngine::new(96.0, 112.0);
+        assert_eq!(
+            (engine.get_pos_x(), engine.get_pos_y()),
+            (world::SPAWN.x, world::SPAWN.y)
+        );
+        engine.load_stage(2, 112.0, 64.0);
+        assert_eq!((engine.get_pos_x(), engine.get_pos_y()), (192.0, 80.0));
     }
 }
