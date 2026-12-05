@@ -49,6 +49,7 @@ struct AuthRes {
     user_id: i64,
     pos_x: f32,
     pos_y: f32,
+    spotted_count: u32,
 }
 
 #[derive(Serialize)]
@@ -60,6 +61,7 @@ struct ErrRes {
 struct SaveReq {
     pos_x: f32,
     pos_y: f32,
+    spotted_count: u32,
 }
 
 fn api_error(status: StatusCode, message: &str) -> ApiError {
@@ -119,12 +121,36 @@ fn migrate_passwords(conn: &mut Connection) -> Result<(), Box<dyn std::error::Er
     Ok(())
 }
 
+fn migrate_stats(conn: &mut Connection) -> Result<(), Box<dyn std::error::Error>> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let has_spotted_count = {
+        let mut stmt = tx.prepare("PRAGMA table_info(player_saves)")?;
+        let cols = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?;
+        cols.iter().any(|name| name == "spotted_count")
+    };
+    if !has_spotted_count {
+        let stats_sql = include_str!("../../migrations/02_add_stats.sql");
+        tx.execute_batch(stats_sql)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 fn resolve_paths() -> (PathBuf, PathBuf) {
+    let custom_db = std::env::var_os("VECTOR_VALLEY_DB").map(PathBuf::from);
     if Path::new("../public").is_dir() {
-        (PathBuf::from("game.db"), PathBuf::from("../public"))
+        (
+            custom_db.unwrap_or_else(|| PathBuf::from("game.db")),
+            PathBuf::from("../public"),
+        )
     } else {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        (manifest_dir.join("game.db"), manifest_dir.join("../public"))
+        (
+            custom_db.unwrap_or_else(|| manifest_dir.join("game.db")),
+            manifest_dir.join("../public"),
+        )
     }
 }
 
@@ -134,6 +160,7 @@ async fn main() {
     let mut conn = Connection::open(&db_path).expect("Gagal membuka game.db");
     let init_sql = include_str!("../../migrations/01_init.sql");
     conn.execute_batch(init_sql).expect("Gagal menjalankan migrasi SQLite");
+    migrate_stats(&mut conn).expect("Gagal menjalankan migrasi statistik");
     migrate_passwords(&mut conn).expect("Gagal menjalankan migrasi kata sandi");
 
     let state = Arc::new(AppState {
@@ -211,17 +238,18 @@ fn authenticate(db: &Mutex<Connection>, req: AuthReq) -> Result<AuthRes, ApiErro
         [user_id],
     )
     .map_err(internal_error)?;
-    let (pos_x, pos_y) = conn
+    let (pos_x, pos_y, spotted_count) = conn
         .query_row(
-            "SELECT pos_x, pos_y FROM player_saves WHERE user_id = ?1",
+            "SELECT pos_x, pos_y, spotted_count FROM player_saves WHERE user_id = ?1",
             [user_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .map_err(internal_error)?;
     Ok(AuthRes {
         user_id,
         pos_x,
         pos_y,
+        spotted_count,
     })
 }
 
@@ -301,8 +329,8 @@ async fn save_progress(
     };
     let conn = lock(&state.db)?;
     let affected = conn.execute(
-        "UPDATE player_saves SET pos_x = ?1, pos_y = ?2, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?3",
-        params![req.pos_x, req.pos_y, user_id],
+        "UPDATE player_saves SET pos_x = ?1, pos_y = ?2, spotted_count = ?3, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?4",
+        params![req.pos_x, req.pos_y, req.spotted_count, user_id],
     ).map_err(internal_error)?;
     if affected == 0 {
         return Err(api_error(

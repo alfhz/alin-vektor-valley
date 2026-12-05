@@ -1,4 +1,5 @@
 mod linalg;
+mod wind;
 
 use linalg::{trainer_can_see, Vec2};
 use serde::{Deserialize, Serialize};
