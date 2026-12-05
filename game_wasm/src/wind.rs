@@ -3,7 +3,7 @@ use crate::linalg::Vec2;
 const WIND: Vec2 = Vec2 { x: 0.12, y: 0.0 };
 const STEERING: f32 = 0.12;
 const TARGET_SPEED: f32 = 1.6;
-const MAX_SPEED: f32 = 2.4;
+pub(crate) const MAX_SPEED: f32 = 2.4;
 
 pub fn update_wind_velocity(current: Vec2, input: Vec2) -> Vec2 {
     let target = input.normalize().scale(TARGET_SPEED);

@@ -7,7 +7,7 @@ mod world;
 mod regression_tests;
 
 use crate::patrol::{patrol_step, PATROL_SPEED};
-use crate::world::{Level, COLS, ICE, ROWS, TILE_SIZE, WALL, WIND_ZONE};
+use crate::world::{Level, COLS, GOAL, ICE, ROWS, TILE_SIZE, WALL, WIND_ZONE};
 use linalg::{trainer_can_see, Vec2};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
@@ -22,7 +22,6 @@ const CENTER: Vec2 = Vec2 { x: 8.0, y: 8.0 };
 const CAPSULE_RANGE: f32 = 52.0;
 const CAPSULE_SPEED: f32 = 4.0;
 const FINAL_STAGE: u8 = 3;
-const WIND_ZONE: u8 = 3;
 const TRAINER_RANGE: f32 = 72.0;
 const TRAINER_FOV: [f32; 2] = [60.0, 90.0];
 
@@ -58,6 +57,7 @@ pub struct GameEngine {
     spotted: bool,
     spotted_count: u32,
     show_vectors: bool,
+    goal_reached: bool,
     input_mask: u8,
 }
 
@@ -96,6 +96,8 @@ impl GameEngine {
         } else {
             Vec2::new(pos_x, pos_y)
         };
+        let center = self.player_pos.add(CENTER);
+        self.goal_reached = self.stage == 1 && world::is_goal(center.x, center.y);
         self.player_vel = Vec2::new(0.0, 0.0);
         self.facing = if self.stage == 1 {
             Vec2::new(1.0, 0.0)
@@ -141,6 +143,10 @@ impl GameEngine {
         self.render();
     }
 
+    pub fn has_reached_goal(&self) -> bool {
+        self.goal_reached
+    }
+
     pub fn get_stage(&self) -> u8 {
         self.stage
     }
@@ -175,25 +181,31 @@ impl GameEngine {
             input.x += 1.0;
         }
 
-        let tile = world::tile_at(self.player_pos.x + 8.0, self.player_pos.y + 8.0);
+        let center = self.player_pos.add(CENTER);
+        let tile = world::tile_at(self.level.map, center.x, center.y);
         self.update_player_velocity(input, tile);
         self.move_player();
         self.update_trainers();
-        self.goal_reached |= world::is_goal(self.player_pos.x + 8.0, self.player_pos.y + 8.0);
+        let center = self.player_pos.add(CENTER);
+        self.goal_reached |= self.stage == 1 && world::is_goal(center.x, center.y);
+        if self.update_capsule() {
+            let stage = self.stage + 1;
+            let position = if stage == FINAL_STAGE {
+                self.player_pos
+            } else {
+                world::level(stage).spawn
+            };
+            self.load_stage(stage, position.x, position.y);
+            return;
+        }
         self.render();
     }
 
     fn update_player_velocity(&mut self, input: Vec2, tile: u8) {
-        if tile == WIND_ZONE {
-            // Anggota 2 menangani input, gaya, dan batas laju di fungsi ini.
-            self.player_vel = wind::update_wind_velocity(self.player_vel, input);
-        } else if tile == ICE {
         if input.x != 0.0 || input.y != 0.0 {
             self.facing = input.normalize();
         }
 
-        let center = self.player_pos.add(CENTER);
-        let tile = world::tile_at(self.level.map, center.x, center.y);
         if tile == ICE {
             if input.norm() > 0.0 {
                 let target = input.normalize().scale(1.6);
@@ -220,7 +232,6 @@ impl GameEngine {
     }
 
     fn update_trainers(&mut self) {
-        for (index, (start, end)) in [PATROL_A, PATROL_B].into_iter().enumerate() {
         for (index, (start, end)) in self.level.patrols.into_iter().enumerate() {
             let (pos, dir, toward_end) = patrol_step(
                 self.trainer_pos[index],
@@ -238,16 +249,10 @@ impl GameEngine {
 
     fn update_detection(&mut self) {
         for (index, fov) in TRAINER_FOV.into_iter().enumerate() {
-            self.trainer_seen[index] = trainer_can_see(
-                self.trainer_pos[index],
-                self.trainer_dir[index],
-                self.player_pos,
-                TRAINER_RANGE,
-                fov,
-            );
-            let trainer = pos.add(CENTER);
+            let trainer = self.trainer_pos[index].add(CENTER);
             let player = self.player_pos.add(CENTER);
-            self.trainer_seen[index] = trainer_can_see(trainer, dir, player, 72.0, 60.0)
+            self.trainer_seen[index] =
+                trainer_can_see(trainer, self.trainer_dir[index], player, TRAINER_RANGE, fov)
                 && world::clear_path(self.level.map, trainer, player);
         }
         let spotted = self.trainer_seen.iter().any(|&seen| seen);
@@ -255,17 +260,6 @@ impl GameEngine {
             self.spotted_count = self.spotted_count.saturating_add(1);
         }
         self.spotted = spotted;
-        if self.update_capsule() {
-            let stage = self.stage + 1;
-            let position = if stage == FINAL_STAGE {
-                self.player_pos
-            } else {
-                world::level(stage).spawn
-            };
-            self.load_stage(stage, position.x, position.y);
-            return;
-        }
-        self.render();
     }
 
     fn update_capsule(&mut self) -> bool {
@@ -338,8 +332,7 @@ impl GameEngine {
                 let color = match tile {
                     WALL => [45, 90, 55, 255],
                     ICE => [165, 225, 250, 255],
-                    _ if (tx, ty) == GOAL => [255, 209, 86, 255],
-                    WIND_ZONE => [225, 205, 125, 255],
+                    _ if self.stage == 1 && (tx, ty) == GOAL => [255, 209, 86, 255],
                     WIND_ZONE => [108, 168, 240, 255],
                     _ => [130, 200, 100, 255],
                 };

@@ -7,6 +7,7 @@ pub const GRASS: u8 = 0;
 pub const WALL: u8 = 1;
 pub const ICE: u8 = 2;
 pub const WIND_ZONE: u8 = 3;
+pub const GOAL: (usize, usize) = (13, 4);
 pub const SPAWN: Vec2 = Vec2 { x: 32.0, y: 112.0 };
 
 // Endpoints are top-left sprite coordinates in pixels.
@@ -60,6 +61,10 @@ fn tile_index(px: f32, py: f32) -> Option<(usize, usize)> {
         return None;
     }
     Some((px as usize / TILE_SIZE, py as usize / TILE_SIZE))
+}
+
+pub fn is_goal(px: f32, py: f32) -> bool {
+    tile_index(px, py) == Some(GOAL)
 }
 
 type Map = [[u8; COLS]; ROWS];

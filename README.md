@@ -173,4 +173,14 @@ Unggah hasil pekerjaanmu pada penugasan di **Microsoft Teams** dengan menyertaka
 
 Opsi 3 memakai dua peta berukuran 15 x 10, Labirin Es dan Koridor Angin, dengan satu tangkapan Trainer untuk menyelesaikan setiap level. Interpolasi mempertahankan perubahan arah yang bertahap di es, dan proyeksi pada normal dinding memungkinkan pemain meluncur sejajar permukaan. Trainer memakai norma dan hasil kali titik untuk memeriksa jangkauan serta sudut pandang, lalu engine memeriksa apakah ruas pandang terhalang dinding. Kapsul mengikuti arah hadap pemain dan berhenti pada dinding, dengan tangkapan ketika lintasannya mengenai kotak Trainer. Di zona angin, dorongan ke kanan membuat kecepatan melawan arus stabil sekitar 0,6 piksel per update dan kecepatan searah angin dibatasi 2,4 piksel per update.
 
+## Modifikasi yang dikerjakan: Opsi 2 - NPC Trainer Patroli
+
+Setiap level memiliki dua Trainer yang berpatroli pada lintasan horizontal dan vertikal di antara dua titik. Posisi mereka diperbarui sebesar 0,5 piksel per update dengan arah yang dihitung dari vektor selisih yang dinormalisasi. Saat mencapai ujung lintasan, Trainer berbalik dan bergerak kembali ke titik awal. Mereka mendeteksi pemain dalam jarak 72 piksel dengan sudut pandang 60 atau 90 derajat, tetapi dinding dapat menghalangi garis pandang.
+
+## Modifikasi yang dikerjakan: Opsi 1 - Wind Zone
+
+Tile bernilai 3 menjadi zona angin yang memberi dorongan konstan ke kanan sebesar 0,12 piksel per update. Saat pemain bergerak, kecepatannya diarahkan bertahap menuju kecepatan target 1,6 piksel per update, lalu pengaruh angin ditambahkan; dorongan tetap bekerja saat tidak ada input. Besar kecepatan dibatasi maksimum 2,4 piksel per update agar tidak bertambah tanpa batas. Zona angin ditampilkan dengan warna biru dan muncul di peta Labirin Es serta Koridor Angin.
+
 Gerakkan dan arahkan pemain merah dengan **WASD**, tombol panah, atau kontrol sentuh. Tanda putih pada pemain menunjukkan arah lempar. Tekan **Spasi** atau **Lempar kapsul** saat Trainer berada dalam jangkauan. Satu tangkapan di Labirin Es membuka Koridor Angin, dan tangkapan berikutnya menamatkan permainan. Gunakan **Simpan ke SQLite** untuk menyimpan posisi, jumlah deteksi, dan level atau status tamat.
+
+

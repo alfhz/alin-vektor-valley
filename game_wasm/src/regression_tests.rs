@@ -1,5 +1,6 @@
 // Test tambahan dipisah supaya blok test matematika asli tetap utuh.
 use super::*;
+use crate::world::SPAWN;
 
 fn assert_vec_close(actual: Vec2, expected: Vec2) {
     assert!(
@@ -116,7 +117,7 @@ fn grass_movement_normalizes_diagonal_input_and_stops_without_input() {
 #[test]
 fn ice_preserves_momentum_and_interpolates_reversed_input() {
     let mut engine = GameEngine::new(64.0, 48.0);
-    assert_eq!(world::tile_at(72.0, 56.0), ICE);
+    assert_eq!(world::tile_at(engine.level.map, 72.0, 56.0), ICE);
     engine.player_vel = Vec2::new(1.0, 0.0);
     engine.update();
     assert_vec_close(engine.player_pos, Vec2::new(65.0, 48.0));
@@ -141,17 +142,21 @@ fn diagonal_collision_keeps_tangential_motion() {
 
 #[test]
 fn wind_accumulates_once_before_motion_and_respects_wall_sliding() {
-    let mut engine = GameEngine::new(32.0, 80.0);
-    for step in 1..=2 {
-        engine.update_player_velocity(Vec2::new(0.0, 0.0), WIND_ZONE);
-        assert_vec_close(engine.player_vel, Vec2::new(step as f32 * 0.04, 0.0));
-        engine.move_player();
-    }
-    assert_vec_close(engine.player_pos, Vec2::new(32.12, 80.0));
+    let mut engine = GameEngine::new(192.0, 64.0);
+    engine.update();
+    assert_vec_close(engine.player_vel, Vec2::new(0.12, 0.0));
+    assert_vec_close(engine.player_pos, Vec2::new(192.12, 64.0));
+    engine.update();
+    assert_vec_close(engine.player_vel, Vec2::new(0.2256, 0.0));
+    assert_vec_close(engine.player_pos, Vec2::new(192.3456, 64.0));
+
+    engine.load_stage(2, 176.0, 80.0);
+    engine.update();
+    assert_vec_close(engine.player_vel, Vec2::new(0.12, 0.0));
     engine.player_pos = Vec2::new(210.0, 80.0);
-    engine.player_vel = Vec2::new(wind::MAX_WIND_SPEED, 1.0);
+    engine.player_vel = Vec2::new(wind::MAX_SPEED, 1.0);
     engine.update_player_velocity(Vec2::new(0.0, 0.0), WIND_ZONE);
-    assert!(engine.player_vel.norm() <= wind::MAX_WIND_SPEED + 1e-5);
+    assert!(engine.player_vel.norm() <= wind::MAX_SPEED + 1e-5);
     engine.move_player();
     assert_eq!(engine.player_pos.x, 210.0);
     assert!(engine.player_pos.y > 80.0);
